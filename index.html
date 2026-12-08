@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WING Snap Reader — .snap → text lizibil pentru AI</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; line-height: 1.5; }
+  h1 { font-size: 1.6rem; margin-bottom: 4px; }
+  .sub { color: #666; margin-top: 0; }
+  #drop { border: 2px dashed #888; border-radius: 12px; padding: 36px 20px; text-align: center; cursor: pointer; margin: 20px 0 12px; }
+  #drop.over { border-color: #0a7; background: rgba(0,170,119,.08); }
+  #drop strong { font-size: 1.1rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #888; background: transparent; cursor: pointer; font-size: 1rem; }
+  button.primary { background: #0a7; color: #fff; border-color: #0a7; }
+  button:disabled { opacity: .45; cursor: default; }
+  .tabs { display: flex; gap: 6px; margin-top: 20px; }
+  .tabs button.active { background: #222; color: #fff; border-color: #222; }
+  pre { white-space: pre-wrap; word-break: break-word; background: rgba(127,127,127,.12); padding: 14px; border-radius: 10px; font-size: .9rem; max-height: 70vh; overflow: auto; }
+  #stats { font-weight: 600; }
+  #error { color: #c00; }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  small { color: #666; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+  td, th { border: 1px solid #999; padding: 4px 8px; text-align: left; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>WING Snap Reader</h1>
+<p class="sub">Transformă o scenă Behringer WING (<code>.snap</code>) în text curat, ușor de citit de AI-uri textuale — JSON, Markdown sau text simplu.</p>
+<p><small>Totul rulează în browserul tău. Fișierul <b>nu</b> se trimite nicăieri — nu pleacă de pe calculatorul / telefonul tău.</small></p>
+
+<div id="drop" tabindex="0" role="button" aria-label="Alege un fișier .snap">
+  <strong>Trage aici un fișier .snap</strong><br>
+  sau apasă ca să-l alegi
+  <input type="file" id="file" accept=".snap,application/json" hidden>
+</div>
+
+<div class="row">
+  <label><input type="checkbox" id="optQuiet"> include sendurile foarte slabe (sub -60 dB)</label>
+  <label><input type="checkbox" id="optFull"> include și valorile default</label>
+</div>
+
+<p id="error"></p>
+<p id="stats"></p>
+
+<div class="tabs" id="tabs" hidden>
+  <button data-tab="txt" class="active">Text (de lipit în AI)</button>
+  <button data-tab="json">JSON</button>
+  <button data-tab="md">Markdown</button>
+</div>
+
+<div class="row" id="actions" hidden>
+  <button id="copy" class="primary">Copiază</button>
+  <button id="dlTxt">Descarcă .txt</button>
+  <button id="dlJson">Descarcă .json</button>
+  <button id="dlMd">Descarcă .md</button>
+</div>
+
+<pre id="out" hidden></pre>
+
+<p><small>Există și varianta în linie de comandă, <a href="https://github.com/DrFoxi14/snap-reader">snap_reader.py</a> (Python, fără dependințe): <code>python3 snap_reader.py scena.snap</code></small></p>
+
+<script>
+"use strict";
+// ---- core: same rules as snap_reader.py (Python) ----
+const SEND_MIN_DB = -60;
+function r2(x) {
+  if (typeof x === "boolean" || x === null || x === undefined) return x;
+  if (typeof x === "number" && x <= -143.99) return "-inf";
+  if (Number.isInteger(x)) return x;
+  if (typeof x === "number") { const v = Math.round(x * 100) / 100; return v; }
+  return x;
+}
+function isInf(x) { return typeof x === "number" && x <= -143.99; }
+function cleanParams(d, keep) {
+  keep = keep || [];
+  const out = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (keep.includes(k)) { out[k] = r2(v); continue; }
+    if (v === "NONE" || v === "" || v === null || v === undefined) continue;
+    if (typeof v === "number" && v === 0) continue;
+    if (k === "mix" && v === 100) continue;
+    out[k] = r2(v);
+  }
+  return out;
+}
+function fmtDb(v) { return v === "-inf" ? "-inf" : v + " dB"; }
+
+function makeReader(data, opts) {
+  const full = !!(opts && opts.full);
+  const minSend = (opts && opts.includeQuiet) ? -144 : SEND_MIN_DB;
+  const ae = data.ae_data || {};
+  const ioIn = (ae.io || {}).in || {};
+  const names = {};
+  for (const sec of ["bus", "main", "mtx", "dca", "aux"]) {
+    names[sec] = {};
+    for (const [k, v] of Object.entries(ae[sec] || {}))
+      if (v && typeof v === "object") names[sec][k] = (v.name || "").trim();
+  }
+  const inputLabel = (grp, num) => {
+    const e = (ioIn[grp] || {})[String(num)] || {};
+    return ((e.tags || e.name) || "").trim();
+  };
+  const inputGain = (grp, num) => {
+    const e = (ioIn[grp] || {})[String(num)] || {};
+    const g = e.g;
+    return (typeof g === "number" && g !== 0) ? r2(g) : null;
+  };
+  const dcaNames = (tags) => {
+    const out = [];
+    if (!tags) return out;
+    for (const t of String(tags).split(",")) {
+      const s = t.trim();
+      if (s.startsWith("#D")) { const n = s.slice(2); out.push(("DCA" + n + " " + (names.dca[n] || "")).trim()); }
+    }
+    return out;
+  };
+  const busName = (n) => names.bus[String(n)] || ("BUS" + n);
+  const mainName = (n) => names.main[String(n)] || ("MAIN" + n);
+  const mtxName = (n) => names.mtx[String(n)] || ("MTX" + n);
+
+  function parseEq(eq) {
+    if (!eq || !eq.on) return null;
+    const bands = [];
+    const specs = [["low", "lg", "lf", "lq", "leq"]];
+    for (let i = 1; i <= 6; i++) specs.push(["band" + i, i + "g", i + "f", i + "q", null]);
+    specs.push(["high", "hg", "hf", "hq", "heq"]);
+    for (const [label, gk, fk, qk, tk] of specs) {
+      const g = eq[gk];
+      if (typeof g === "number" && g !== 0) {
+        const b = { band: label, gain_db: r2(g), freq_hz: r2(eq[fk] || 0), q: r2(eq[qk] || 0) };
+        if (tk && eq[tk]) b.type = eq[tk];
+        bands.push(b);
+      }
+    }
+    if (eq.tilt) bands.push({ band: "tilt", gain_db: r2(eq.tilt) });
+    if (!bands.length && !full) return { on: true, model: eq.mdl || "STD", note: "all bands at 0 dB" };
+    const out = { on: true, model: eq.mdl || "STD" };
+    if (eq.mix !== undefined && eq.mix !== null && eq.mix !== 100) out.mix_percent = r2(eq.mix);
+    if (bands.length) {
+      bands.sort((a, b) => (typeof a.freq_hz === "number" ? a.freq_hz : 0) - (typeof b.freq_hz === "number" ? b.freq_hz : 0));
+      out.bands = bands;
+    }
+    return out;
+  }
+  function parseFilter(flt) {
+    if (!flt) return null;
+    const out = {};
+    if (flt.lc) out.low_cut_hz = r2(flt.lcf || 0);
+    if (flt.hc) out.high_cut_hz = r2(flt.hcf || 0);
+    if (flt.tilt) out.tilt_db = r2(flt.tilt);
+    return Object.keys(out).length ? out : null;
+  }
+  function parseDyn(dyn) {
+    if (!dyn || !dyn.on) return null;
+    const params = cleanParams(Object.fromEntries(Object.entries(dyn).filter(([k]) => k !== "on" && k !== "mdl")));
+    return Object.assign({ model: dyn.mdl || "comp" }, params);
+  }
+  function parseSends(send) {
+    const buses = [], mtxs = [];
+    for (const [key, s] of Object.entries(send || {})) {
+      if (!s || typeof s !== "object" || !s.on) continue;
+      const lvl = s.lvl === undefined ? -144 : s.lvl;
+      if (isInf(lvl) && !full) continue;
+      if (typeof lvl === "number" && lvl < minSend && !full) continue;
+      const item = { level_db: r2(lvl) };
+      if (s.mode) item.mode = s.mode;
+      if (s.pan) item.pan = r2(s.pan);
+      if (String(key).startsWith("MX")) {
+        const n = String(key).slice(2);
+        item.target = ("MTX" + n + " " + mtxName(n)).trim();
+        mtxs.push(item);
+      } else {
+        item.target = ("BUS" + key + " " + busName(key)).trim();
+        buses.push(item);
+      }
+    }
+    return [buses, mtxs];
+  }
+  function parseMains(main) {
+    const out = [];
+    for (const [key, m] of Object.entries(main || {})) {
+      if (!m || typeof m !== "object" || !m.on) continue;
+      if (isInf(m.lvl) && !full) continue;
+      out.push({ target: ("MAIN" + key + " " + mainName(key)).trim(), level_db: r2(m.lvl) });
+    }
+    return out;
+  }
+  function parseChannel(sec, num, ch) {
+    const out = { id: sec.toUpperCase() + num };
+    const name = (ch.name || "").trim();
+    const conn = (ch.in || {}).conn || {};
+    const grp = conn.grp, inNum = conn.in;
+    let source = "", label = name;
+    if (grp && grp !== "OFF" && inNum !== null && inNum !== undefined) {
+      source = grp + inNum;
+      const resolved = inputLabel(grp, inNum);
+      if (resolved) label = resolved;
+      const gain = inputGain(grp, inNum);
+      if (gain !== null) out.input_gain_db = gain;
+    }
+    if (source) out.source = source;
+    if (label) out.name = label;
+    if (ch.fdr !== undefined && ch.fdr !== null) out.fader_db = r2(ch.fdr);
+    if (ch.pan) out.pan = r2(ch.pan);
+    if (ch.mute) out.muted = true;
+    if (ch.tags) { const d = dcaNames(ch.tags); if (d.length) out.dca_groups = d; }
+    const flt = parseFilter(ch.flt); if (flt) out.filter = flt;
+    const eq = parseEq(ch.eq); if (eq) out.eq = eq;
+    const gate = parseDyn(ch.gate); if (gate) out.gate = gate;
+    const comp = parseDyn(ch.dyn); if (comp) out.dynamics = comp;
+    const ins = ch.preins || {};
+    if (ins.on && ins.ins && ins.ins !== "NONE") out.insert = ins.ins;
+    const post = ch.postins || {};
+    if (post.on && post.ins && post.ins !== "NONE") out.post_insert = post.ins;
+    const [buses, mtxs] = parseSends(ch.send);
+    if (buses.length) out.sends_to_bus = buses;
+    if (mtxs.length) out.sends_to_matrix = mtxs;
+    const mains = parseMains(ch.main);
+    if (mains.length) out.sends_to_main = mains;
+    if (ch.busmode) out.bus_mode = ch.busmode;
+    return out;
+  }
+  function sortedEntries(sec) {
+    return Object.entries(ae[sec] || {}).sort((a, b) => parseInt(a[0], 10) - parseInt(b[0], 10));
+  }
+  function parseFx() {
+    const out = [];
+    for (const [num, fx] of sortedEntries("fx")) {
+      const mdl = fx.mdl || "NONE";
+      if ((mdl === "NONE" || mdl === "") && !full) continue;
+      const params = cleanParams(Object.fromEntries(Object.entries(fx).filter(([k]) => k !== "mdl" && k !== "fxmix")));
+      const item = { id: "FX" + num, model: mdl };
+      if (fx.fxmix !== undefined && fx.fxmix !== null && fx.fxmix !== 100) item.mix_percent = r2(fx.fxmix);
+      if (Object.keys(params).length) item.parameters = params;
+      out.push(item);
+    }
+    return out;
+  }
+  function parseInputs() {
+    const out = [];
+    for (const [grp, entries] of Object.entries(ioIn)) {
+      if (!entries || typeof entries !== "object") continue;
+      for (const [num, e] of Object.entries(entries)) {
+        if (!e || typeof e !== "object") continue;
+        const label = ((e.tags || e.name) || "").trim();
+        const gain = e.g || 0;
+        if (!label && (typeof gain !== "number" || gain === 0) && !full) continue;
+        const item = { source: grp + num };
+        if (label) item.label = label;
+        if (e.mode) item.mode = e.mode;
+        if (typeof gain === "number" && gain !== 0) item.gain_db = r2(gain);
+        if (e.mute) item.muted = true;
+        if (e.vph) item.phantom_48v = true;
+        out.push(item);
+      }
+    }
+    return out;
+  }
+  function parseDca() {
+    const out = [];
+    for (const [num, v] of sortedEntries("dca")) {
+      const name = (v.name || "").trim();
+      if (!name && !full) continue;
+      const members = Object.entries(ae.ch || {})
+        .filter(([, ch]) => String(ch.tags || "").split(",").includes("#D" + num))
+        .map(([k]) => "CH" + k);
+      const item = { id: "DCA" + num };
+      if (name) item.name = name;
+      if (v.mute) item.muted = true;
+      if (v.fdr !== undefined && v.fdr !== null) item.fader_db = r2(v.fdr);
+      if (members.length) item.members = members;
+      out.push(item);
+    }
+    return out;
+  }
+  function toReadable() {
+    const chs = sortedEntries("ch").map(([n, v]) => parseChannel("ch", n, v));
+    const auxs = sortedEntries("aux").map(([n, v]) => parseChannel("aux", n, v));
+    const buses = sortedEntries("bus").map(([n, v]) => parseChannel("bus", n, v));
+    const mains = sortedEntries("main").map(([n, v]) => parseChannel("main", n, v));
+    const mtxs = sortedEntries("mtx").map(([n, v]) => parseChannel("mtx", n, v));
+    const fx = parseFx();
+    return {
+      format: "wing-snap-readable/1.0",
+      source_file: { type: data.type, mixer: data.creator_name, model: data.creator_model, editor_version: data.creator_version },
+      summary: {
+        channels: chs.length,
+        channels_muted: chs.filter(c => c.muted).map(c => c.id),
+        aux_inputs: auxs.length, buses: buses.length, mains: mains.length,
+        matrices: mtxs.length, fx_active: fx.length
+      },
+      notes: [
+        "fader_db / level_db in dB; '-inf' means -144 dB in the file",
+        "only non-default values are kept: EQ bands at 0 dB, sends that are off, and FX slots with model NONE are omitted",
+        "sends quieter than " + minSend + " dB are omitted (use the checkbox / --full to keep them)",
+        "channel names are resolved from the physical input label (io.in); DCA tags #D1..#D16 are resolved to DCA names"
+      ],
+      inputs: parseInputs(), channels: chs, aux: auxs, buses, mains, matrices: mtxs,
+      dca_groups: parseDca(), fx
+    };
+  }
+  return { toReadable };
+}
+
+function channelLine(c) {
+  const parts = [c.id];
+  if (c.name) parts.push(c.name);
+  if (c.source) parts.push("(" + c.source + ")");
+  parts.push("fader " + fmtDb(c.fader_db === undefined ? "-inf" : c.fader_db));
+  if (c.pan) parts.push("pan " + c.pan);
+  if (c.muted) parts.push("MUTED");
+  if (c.dca_groups) parts.push("DCA: " + c.dca_groups.join(", "));
+  return parts.join(" ");
+}
+function channelDetails(c, indent) {
+  indent = indent || "  ";
+  const lines = [];
+  if (c.filter) {
+    const bits = [];
+    if (c.filter.low_cut_hz) bits.push("low-cut " + c.filter.low_cut_hz + " Hz");
+    if (c.filter.high_cut_hz) bits.push("high-cut " + c.filter.high_cut_hz + " Hz");
+    if (bits.length) lines.push(indent + "Filter: " + bits.join(", "));
+  }
+  const eq = c.eq;
+  if (eq && eq.bands) {
+    const bands = eq.bands.filter(b => b.band !== "tilt")
+      .map(b => b.freq_hz + " Hz " + (b.gain_db >= 0 ? "+" : "") + b.gain_db + " dB").join(", ");
+    if (bands) lines.push(indent + "EQ (" + (eq.model || "STD") + "): " + bands);
+  }
+  if (c.dynamics) {
+    const p = Object.entries(c.dynamics).filter(([k]) => k !== "model").map(([k, v]) => k + "=" + v).join(", ");
+    lines.push(indent + "Comp (" + (c.dynamics.model || "") + ")" + (p ? ": " + p : ""));
+  }
+  if (c.gate) {
+    const p = Object.entries(c.gate).filter(([k]) => k !== "model").map(([k, v]) => k + "=" + v).join(", ");
+    lines.push(indent + "Gate (" + (c.gate.model || "") + ")" + (p ? ": " + p : ""));
+  }
+  for (const [key, label] of [["sends_to_bus", "Sends bus"], ["sends_to_matrix", "Sends matrix"], ["sends_to_main", "Sends main"]]) {
+    const sends = c[key];
+    if (sends) lines.push(indent + label + ": " + sends.map(s => s.target + " " + fmtDb(s.level_db) + (s.mode ? " " + s.mode : "")).join(", "));
+  }
+  return lines;
+}
+function toText(d) {
+  const src = d.source_file, s = d.summary;
+  const lines = ["WING snapshot — " + src.mixer + " (" + src.model + ", " + src.editor_version + ", " + src.type + ")", ""];
+  lines.push("Channels: " + s.channels + " (" + s.channels_muted.length + " muted: " + (s.channels_muted.join(", ") || "none") + "), buses " + s.buses + ", mains " + s.mains + ", matrices " + s.matrices + ", FX active " + s.fx_active, "");
+  lines.push("CHANNELS");
+  for (const c of d.channels) { lines.push(channelLine(c)); lines.push(...channelDetails(c)); }
+  for (const [sec, title] of [["aux", "AUX INPUTS"], ["buses", "BUSES"], ["mains", "MAINS"], ["matrices", "MATRICES"]]) {
+    lines.push("", title);
+    for (const c of d[sec]) { lines.push(channelLine(c)); lines.push(...channelDetails(c)); }
+  }
+  lines.push("", "DCA GROUPS");
+  for (const g of d.dca_groups) lines.push(g.id + " " + (g.name || "") + " fader " + fmtDb(g.fader_db === undefined ? "-inf" : g.fader_db) + (g.muted ? " MUTED" : "") + (g.members ? " — " + g.members.join(", ") : ""));
+  lines.push("", "FX");
+  for (const f of d.fx) lines.push(f.id + " " + f.model + (f.parameters ? " — " + Object.entries(f.parameters).map(([k, v]) => k + "=" + v).join(", ") : ""));
+  return lines.join("\n") + "\n";
+}
+function toMarkdown(d) {
+  const src = d.source_file;
+  const md = ["# WING snapshot — " + src.mixer, "",
+    "Model: " + src.model + ", editor " + src.editor_version + ", type `" + src.type + "`. Generated by wing-snap-reader.", "",
+    "## Summary", "",
+    "- Channels: " + d.summary.channels + " (muted: " + (d.summary.channels_muted.join(", ") || "none") + ")",
+    "- Buses: " + d.summary.buses + ", mains: " + d.summary.mains + ", matrices: " + d.summary.matrices,
+    "- FX active: " + d.summary.fx_active, "",
+    "## Channels", "", "| CH | Source | Name | Fader | Pan | Muted | DCA |", "|---|---|---|---|---|---|---|"];
+  for (const c of d.channels) md.push("| " + c.id + " | " + (c.source || "") + " | " + (c.name || "") + " | " + (c.fader_db === undefined ? "" : c.fader_db) + " | " + (c.pan || "") + " | " + (c.muted ? "yes" : "") + " | " + (c.dca_groups || []).join(", ") + " |");
+  md.push("", "### Channel details (only active processing / sends)", "");
+  for (const c of d.channels) {
+    const det = channelDetails(c);
+    if (det.length) { md.push("**" + c.id + " " + (c.name || "") + "**"); det.forEach(x => md.push("- " + x.trim())); md.push(""); }
+  }
+  for (const [sec, title] of [["aux", "Aux inputs"], ["buses", "Buses"], ["mains", "Mains"], ["matrices", "Matrices"]]) {
+    md.push("", "## " + title, "", "| ID | Name | Fader | Muted |", "|---|---|---|---|");
+    for (const c of d[sec]) md.push("| " + c.id + " | " + (c.name || "") + " | " + (c.fader_db === undefined ? "" : c.fader_db) + " | " + (c.muted ? "yes" : "") + " |");
+  }
+  md.push("", "## DCA groups", "");
+  for (const g of d.dca_groups) md.push("- **" + g.id + " " + (g.name || "") + "** — fader " + (g.fader_db === undefined ? "" : g.fader_db) + (g.muted ? " MUTED" : "") + " — " + (g.members || []).join(", "));
+  md.push("", "## FX", "");
+  for (const f of d.fx) md.push("- **" + f.id + " " + f.model + "**" + (f.parameters ? " — " + Object.entries(f.parameters).map(([k, v]) => k + "=" + v).join(", ") : ""));
+  md.push("");
+  return md.join("\n");
+}
+
+// ---- UI (browser only) ----
+if (typeof document !== "undefined") {
+  let current = null; // { readable, name }
+  let tab = "txt";
+  const $ = (id) => document.getElementById(id);
+  function outputs() {
+    if (!current) return { txt: "", json: "", md: "" };
+    const r = current.readable;
+    return { txt: toText(r), json: JSON.stringify(r, null, 2) + "\n", md: toMarkdown(r) };
+  }
+  function show() {
+    const o = outputs();
+    $("out").hidden = false;
+    $("out").textContent = o[tab];
+    const s = current.readable.summary;
+    $("stats").textContent = current.name + ": " + s.channels + " canale (" + s.channels_muted.length + " pe mute), " + s.buses + " busuri, " + s.mains + " mainuri, " + s.matrices + " matrici, " + s.fx_active + " FX active.";
+    $("tabs").hidden = false; $("actions").hidden = false;
+  }
+  function handleFile(file) {
+    $("error").textContent = "";
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (!data.ae_data) throw new Error("Fișierul nu pare o scenă WING (.snap): lipsește ae_data.");
+        const opts = { full: $("optFull").checked, includeQuiet: $("optQuiet").checked };
+        current = { readable: makeReader(data, opts).toReadable(), name: file.name.replace(/\.snap$/i, "") };
+        show();
+      } catch (e) { $("error").textContent = "Eroare: " + e.message; }
+    };
+    reader.readAsText(file);
+  }
+  function download(text, filename) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+    a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  const drop = $("drop"), input = $("file");
+  drop.addEventListener("click", () => input.click());
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") input.click(); });
+  input.addEventListener("change", () => { if (input.files[0]) handleFile(input.files[0]); });
+  ["dragover", "dragenter"].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) handleFile(f); });
+  document.querySelectorAll("#tabs button").forEach(b => b.addEventListener("click", () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
+    show();
+  }));
+  $("copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(outputs()[tab]); $("copy").textContent = "Copiat!"; setTimeout(() => $("copy").textContent = "Copiază", 1500); }
+    catch (e) { $("error").textContent = "Nu am putut copia automat — selectează textul manual."; }
+  });
+  $("dlTxt").addEventListener("click", () => download(outputs().txt, current.name + ".txt"));
+  $("dlJson").addEventListener("click", () => download(outputs().json, current.name + ".readable.json"));
+  $("dlMd").addEventListener("click", () => download(outputs().md, current.name + ".md"));
+  ["optQuiet", "optFull"].forEach(id => $(id).addEventListener("change", () => { if (current) { /* re-parse needs the file again */ $("error").textContent = "Bifează opțiunea înainte să încarci fișierul, sau încarcă-l din nou."; } }));
+}
+if (typeof module !== "undefined") module.exports = { makeReader, toText, toMarkdown, r2 };
+</script>
+</body>
+</html>
