@@ -35,8 +35,13 @@
 <div id="drop" tabindex="0" role="button" aria-label="Alege un fișier .snap">
   <strong>Trage aici un fișier .snap</strong><br>
   sau apasă ca să-l alegi
-  <input type="file" id="file" accept=".snap,application/json" hidden>
+  <!-- Fără atributul accept: pe iPhone, accept=".snap" face ca fișierele
+       .snap să apară gri / neselectabile, pentru că iOS nu cunoaște
+       extensia .snap. Fără filtru, le poți alege, iar validarea
+       (e JSON de scenă WING?) se face în JavaScript, după alegere. -->
+  <input type="file" id="file" hidden>
 </div>
+<p><small>Pe iPhone alege fișierul din Files. Dacă tot apare gri, ține apăsat pe el în Files → Share → deschide-l aici, sau redenumește copia în <code>.json</code> — conținutul e tot JSON.</small></p>
 
 <div class="row">
   <label><input type="checkbox" id="optQuiet"> include sendurile foarte slabe (sub -60 dB)</label>
