@@ -5,60 +5,134 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WING Snap Reader — .snap → text lizibil pentru AI</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; line-height: 1.5; }
-  h1 { font-size: 1.6rem; margin-bottom: 4px; }
-  .sub { color: #666; margin-top: 0; }
-  #drop { border: 2px dashed #888; border-radius: 12px; padding: 36px 20px; text-align: center; cursor: pointer; margin: 20px 0 12px; }
-  #drop.over { border-color: #0a7; background: rgba(0,170,119,.08); }
-  #drop strong { font-size: 1.1rem; }
+  :root { color-scheme: dark; --bg: #0a0c10; --panel: #12161f; --panel2: #171d29; --line: #232c3d; --text: #e8ecf1; --muted: #8b94a3; --amber: #ffb020; --teal: #22d3ee; --green: #34d399; --red: #f87171; --violet: #a78bfa; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: radial-gradient(900px 400px at 20% -10%, rgba(255,176,32,.14), transparent 60%), radial-gradient(800px 400px at 90% 0%, rgba(34,211,238,.12), transparent 55%), var(--bg); color: var(--text); max-width: 1020px; margin: 0 auto; padding: 20px 16px 72px; line-height: 1.55; }
+  a { color: var(--teal); }
+  header.top { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .logo { width: 44px; height: 44px; flex: none; border-radius: 12px; background: linear-gradient(145deg, #ffb020, #f97316); display: grid; place-items: center; font-size: 24px; box-shadow: 0 6px 24px rgba(255,176,32,.35); }
+  .logo span { filter: grayscale(1) brightness(0); }
+  header.top small { color: var(--muted); display: block; }
+  header.top h1 { font-size: 1.25rem; margin: 0; letter-spacing: -.01em; }
+  .badge { margin-left: auto; font-size: .78rem; color: var(--green); border: 1px solid rgba(52,211,153,.4); background: rgba(52,211,153,.08); padding: 5px 10px; border-radius: 999px; white-space: nowrap; }
+  .hero h2 { font-size: clamp(1.7rem, 5vw, 2.6rem); line-height: 1.08; margin: 22px 0 8px; letter-spacing: -.02em; }
+  .hero h2 em { font-style: normal; color: var(--amber); }
+  .sub { color: var(--muted); margin: 0 0 6px; max-width: 640px; }
+  .steps { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; }
+  .steps span { font-size: .85rem; color: var(--muted); border: 1px solid var(--line); background: var(--panel); padding: 6px 10px; border-radius: 999px; }
+  .steps b { color: var(--amber); margin-right: 4px; }
+  #drop { border: 2px dashed #3a465c; border-radius: 18px; padding: 34px 20px 28px; text-align: center; cursor: pointer; margin: 20px 0 8px; background: linear-gradient(180deg, rgba(255,176,32,.06), transparent), var(--panel); transition: border-color .15s, transform .15s; }
+  #drop:hover, #drop.over { border-color: var(--amber); transform: translateY(-1px); }
+  #drop strong { font-size: 1.15rem; }
+  #drop .hint { color: var(--muted); font-size: .9rem; }
+  .vu { display: flex; gap: 4px; justify-content: center; height: 26px; margin-bottom: 12px; align-items: flex-end; }
+  .vu i { width: 5px; border-radius: 3px; background: linear-gradient(180deg, var(--amber), #f97316); animation: vu 1s ease-in-out infinite alternate; }
+  .vu i:nth-child(2) { animation-delay: .12s; background: linear-gradient(180deg, var(--teal), #0ea5e9); }
+  .vu i:nth-child(3) { animation-delay: .24s; background: linear-gradient(180deg, var(--violet), #7c3aed); }
+  .vu i:nth-child(4) { animation-delay: .36s; }
+  .vu i:nth-child(5) { animation-delay: .48s; background: linear-gradient(180deg, var(--green), #059669); }
+  @keyframes vu { from { height: 6px; } to { height: 26px; } }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
-  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #888; background: transparent; cursor: pointer; font-size: 1rem; }
-  button.primary { background: #0a7; color: #fff; border-color: #0a7; }
-  button:disabled { opacity: .45; cursor: default; }
-  .tabs { display: flex; gap: 6px; margin-top: 20px; }
-  .tabs button.active { background: #222; color: #fff; border-color: #222; }
-  pre { white-space: pre-wrap; word-break: break-word; background: rgba(127,127,127,.12); padding: 14px; border-radius: 10px; font-size: .9rem; max-height: 70vh; overflow: auto; }
+  .pill { font-size: .88rem; color: var(--muted); border: 1px solid var(--line); background: var(--panel); padding: 7px 11px; border-radius: 999px; cursor: pointer; }
+  .pill:has(input:checked) { color: var(--text); border-color: var(--amber); background: rgba(255,176,32,.1); }
+  .pill input { accent-color: var(--amber); }
+  button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; font-size: 1rem; }
+  button:hover { border-color: #4b5a75; }
+  button.primary { background: linear-gradient(145deg, #ffb020, #f97316); color: #1a1200; border-color: transparent; font-weight: 700; }
+  .tabs { display: flex; gap: 6px; margin-top: 22px; flex-wrap: wrap; }
+  .tabs button { border-radius: 999px; }
+  .tabs button.active { background: var(--text); color: #0a0c10; border-color: var(--text); font-weight: 700; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #0d1117; border: 1px solid var(--line); padding: 16px; border-radius: 14px; font-size: .88rem; max-height: 70vh; overflow: auto; color: #d6e2ef; }
   #stats { font-weight: 600; }
-  #error { color: #c00; }
-  label { display: inline-flex; gap: 6px; align-items: center; }
-  small { color: #666; }
-  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
-  td, th { border: 1px solid #999; padding: 4px 8px; text-align: left; font-size: .9rem; }
+  #error { color: var(--red); }
+  small { color: var(--muted); }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 16px 0; }
+  @media (max-width: 560px) { .cards { grid-template-columns: repeat(2, 1fr); } .badge { display: none; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+  .card b { font-size: 1.7rem; display: block; line-height: 1.1; }
+  .card span { color: var(--muted); font-size: .85rem; }
+  .card.warn b { color: var(--red); }
+  h3 { margin: 26px 0 10px; font-size: 1.05rem; letter-spacing: .01em; }
+  .mixer { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .strip { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; min-width: 0; }
+  .strip.muted { opacity: .62; border-color: rgba(248,113,113,.5); }
+  .strip .ch { font-size: .78rem; color: var(--muted); letter-spacing: .06em; }
+  .strip .nm { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 2px 0 8px; }
+  .meter { height: 8px; border-radius: 99px; background: #0b0f16; border: 1px solid var(--line); overflow: hidden; }
+  .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--green), var(--amber) 70%, var(--red)); }
+  .strip .db { font-size: .85rem; margin-top: 6px; display: flex; justify-content: space-between; gap: 6px; }
+  .strip .db b { font-variant-numeric: tabular-nums; }
+  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: 2px 7px; margin: 6px 4px 0 0; color: var(--muted); }
+  .tag.mute { color: #fff; background: var(--red); border-color: var(--red); }
+  .tag.dca { color: var(--amber); border-color: rgba(255,176,32,.45); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: .88rem; }
+  .chip b { color: var(--amber); }
+  details.strip { cursor: pointer; }
+  details.strip summary { list-style: none; }
+  details.strip summary::-webkit-details-marker { display: none; }
+  details.strip .det { font-size: .82rem; color: var(--muted); margin-top: 8px; line-height: 1.5; }
+  footer { margin-top: 36px; color: var(--muted); font-size: .88rem; border-top: 1px solid var(--line); padding-top: 16px; }
 </style>
 </head>
 <body>
-<h1>WING Snap Reader</h1>
-<p class="sub">Transformă o scenă Behringer WING (<code>.snap</code>) în text curat, ușor de citit de AI-uri textuale — JSON, Markdown sau text simplu.</p>
-<p><small>Totul rulează în browserul tău. Fișierul <b>nu</b> se trimite nicăieri — nu pleacă de pe calculatorul / telefonul tău.</small></p>
+<header class="top">
+  <div class="logo"><span>🎚️</span></div>
+  <div><h1>WING Snap Reader</h1><small>Behringer WING · .snap → AI</small></div>
+  <span class="badge">● 100% în browser</span>
+</header>
+
+<section class="hero">
+  <h2>Scena ta de mixer, <em>pe limba AI-ului.</em></h2>
+  <p class="sub">Un fișier <code>.snap</code> e 366 KB de JSON criptic. Aici devine o scenă pe care o vezi dintr-o privire — și un text curat pe care îl lipești în ChatGPT, Claude, Gemini sau Grok.</p>
+  <div class="steps"><span><b>1</b> Trage fișierul .snap</span><span><b>2</b> Vezi scena ca pe mixer</span><span><b>3</b> Copiază textul pentru AI</span></div>
+</section>
 
 <div id="drop" tabindex="0" role="button" aria-label="Alege un fișier .snap">
+  <div class="vu" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
   <strong>Trage aici un fișier .snap</strong><br>
-  sau apasă ca să-l alegi
+  <span class="hint">sau apasă ca să-l alegi din telefon / calculator</span>
   <!-- Fără atributul accept: pe iPhone, accept=".snap" face ca fișierele
        .snap să apară gri / neselectabile, pentru că iOS nu cunoaște
        extensia .snap. Fără filtru, le poți alege, iar validarea
        (e JSON de scenă WING?) se face în JavaScript, după alegere. -->
   <input type="file" id="file" hidden>
 </div>
-<p><small>Pe iPhone alege fișierul din Files. Dacă tot apare gri, ține apăsat pe el în Files → Share → deschide-l aici, sau redenumește copia în <code>.json</code> — conținutul e tot JSON.</small></p>
+<p><small>Fișierul nu se trimite nicăieri — totul se întâmplă în browserul tău. Pe iPhone alege-l din Files; dacă tot apare gri, redenumește copia în <code>.json</code>, conținutul e tot JSON.</small></p>
 
 <div class="row">
-  <label><input type="checkbox" id="optQuiet"> include sendurile foarte slabe (sub -60 dB)</label>
-  <label><input type="checkbox" id="optFull"> include și valorile default</label>
+  <label class="pill"><input type="checkbox" id="optQuiet"> senduri foarte slabe (&lt; -60 dB)</label>
+  <label class="pill"><input type="checkbox" id="optFull"> și valorile default</label>
 </div>
 
 <p id="error"></p>
-<p id="stats"></p>
+
+<section id="result" hidden>
+  <h3 id="sceneTitle"></h3>
+  <p id="stats" class="sub"></p>
+  <div class="cards" id="statGrid"></div>
+
+  <h3>Mixerul, dintr-o privire</h3>
+  <p class="sub">Apasă pe un canal ca să vezi EQ, compresor și senduri. Canalele pe mute sunt estompate.</p>
+  <div class="mixer" id="mixer"></div>
+
+  <h3>FX active</h3>
+  <div class="chips" id="fxRow"></div>
+
+  <h3>Grupuri DCA</h3>
+  <div class="chips" id="dcaRow"></div>
+
+  <h3>Textul pentru AI</h3>
+</section>
 
 <div class="tabs" id="tabs" hidden>
-  <button data-tab="txt" class="active">Text (de lipit în AI)</button>
+  <button data-tab="txt" class="active">Text · de lipit în AI</button>
   <button data-tab="json">JSON</button>
   <button data-tab="md">Markdown</button>
 </div>
 
 <div class="row" id="actions" hidden>
-  <button id="copy" class="primary">Copiază</button>
+  <button id="copy" class="primary">Copiază textul</button>
   <button id="dlTxt">Descarcă .txt</button>
   <button id="dlJson">Descarcă .json</button>
   <button id="dlMd">Descarcă .md</button>
@@ -66,7 +140,7 @@
 
 <pre id="out" hidden></pre>
 
-<p><small>Există și varianta în linie de comandă, <a href="https://github.com/DrFoxi14/snap-reader">snap_reader.py</a> (Python, fără dependințe): <code>python3 snap_reader.py scena.snap</code></small></p>
+<footer>Există și varianta în linie de comandă, <a href="https://github.com/DrFoxi14/snap-reader">snap_reader.py</a> (Python, fără dependințe): <code>python3 snap_reader.py scena.snap</code> · Făcut pentru cor, band și orchestră — de la <a href="https://github.com/DrFoxi14">DrFoxi14</a>.</footer>
 
 <script>
 "use strict";
@@ -403,12 +477,47 @@ if (typeof document !== "undefined") {
     const r = current.readable;
     return { txt: toText(r), json: JSON.stringify(r, null, 2) + "\n", md: toMarkdown(r) };
   }
+  function faderPct(c) {
+    const v = (typeof c.fader_db === "number") ? c.fader_db : -60;
+    return Math.max(0, Math.min(100, ((v + 60) / 70) * 100));
+  }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m])); }
+  function renderPreview() {
+    const r = current.readable, s = r.summary;
+    $("sceneTitle").textContent = (r.source_file.mixer || current.name) + " — " + current.name;
+    $("stats").textContent = (r.source_file.model || "WING") + " · editor " + (r.source_file.editor_version || "") + " · " + (r.source_file.type || "");
+    const cards = [
+      [s.channels, "canale"],
+      [s.channels_muted.length, "pe mute", true],
+      [s.buses, "busuri"],
+      [s.mains, "mainuri"],
+      [s.matrices, "matrici"],
+      [s.fx_active, "FX active"],
+    ];
+    $("statGrid").innerHTML = cards.map(([n, label, warn]) =>
+      '<div class="card' + (warn && n ? " warn" : "") + '"><b>' + n + '</b><span>' + label + '</span></div>').join("");
+    $("mixer").innerHTML = r.channels.map((c) => {
+      const det = channelDetails(c, "").join(" · ").replace(/^ · | · $/g, "");
+      const f = (c.fader_db === "-inf" || c.fader_db === undefined) ? "-inf" : c.fader_db;
+      return '<details class="strip' + (c.muted ? " muted" : "") + '"><summary>'
+        + '<div class="ch">' + esc(c.id) + (c.source ? " · " + esc(c.source) : "") + '</div>'
+        + '<div class="nm">' + esc(c.name || "—") + '</div>'
+        + '<div class="meter"><i style="width:' + faderPct(c).toFixed(0) + '%"></i></div>'
+        + '<div class="db"><b>' + esc(f) + ' dB</b><span>' + (c.pan ? "pan " + esc(c.pan) : "") + '</span></div>'
+        + (c.muted ? '<span class="tag mute">MUTE</span>' : "")
+        + (c.dca_groups || []).map((d) => '<span class="tag dca">' + esc(d) + '</span>').join("")
+        + '</summary>' + (det ? '<div class="det">' + esc(det) + '</div>' : '<div class="det">Fără procesare activă.</div>') + '</details>';
+    }).join("");
+    $("fxRow").innerHTML = r.fx.map((f) => '<span class="chip"><b>' + esc(f.id) + '</b> ' + esc(f.model) + '</span>').join("") || '<span class="chip">Niciun FX activ</span>';
+    $("dcaRow").innerHTML = r.dca_groups.map((g) =>
+      '<span class="chip"><b>' + esc(g.id) + '</b> ' + esc(g.name || "") + ' · ' + (g.members || []).length + ' canale</span>').join("") || '<span class="chip">Niciun grup DCA</span>';
+    $("result").hidden = false;
+  }
   function show() {
     const o = outputs();
     $("out").hidden = false;
     $("out").textContent = o[tab];
-    const s = current.readable.summary;
-    $("stats").textContent = current.name + ": " + s.channels + " canale (" + s.channels_muted.length + " pe mute), " + s.buses + " busuri, " + s.mains + " mainuri, " + s.matrices + " matrici, " + s.fx_active + " FX active.";
+    renderPreview();
     $("tabs").hidden = false; $("actions").hidden = false;
   }
   function handleFile(file) {
