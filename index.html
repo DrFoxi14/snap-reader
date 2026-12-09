@@ -299,6 +299,9 @@ function makeReader(data, opts) {
     if (chset.inv) out.polarity_inverted = true;
     if (chset.dlyon && chset.dly) out.input_delay_ms = r2(chset.dly);
     if (chset.trim) out.trim_db = r2(chset.trim);
+    const dly = ch.dly || {};
+    if (dly.on && dly.dly) out.output_delay_ms = r2(dly.dly);
+    if (ch.busmono) out.mono = true;
     if (source) out.source = source;
     if (label) out.name = label;
     if (ch.fdr !== undefined && ch.fdr !== null) out.fader_db = r2(ch.fdr);
@@ -410,6 +413,14 @@ function makeReader(data, opts) {
       if (modes.length) card.play_mode = modes[0];
       out.recorder_card = card;
     }
+    const glob = data.ae_globals || {};
+    if (glob.clkrate) out.sample_rate_hz = glob.clkrate;
+    if (glob.clksrc) out.clock_source = glob.clksrc;
+    if (glob.usbacfg) out.usb_audio = glob.usbacfg;
+    const rec = ae.rec || {};
+    if (rec.resolution || rec.channels) out.recorder_usb = { resolution_bit: rec.resolution, channels: rec.channels };
+    const amix = ((ae.cfg || {}).amix) || {};
+    if (Object.keys(amix).length) out.automix = { x: !!amix.x, y: !!amix.y };
     return out;
   }
   function parseDca() {
@@ -438,7 +449,7 @@ function makeReader(data, opts) {
     const fx = parseFx();
     const outputs = parseOutputs();
     return {
-      format: "wing-snap-readable/1.1",
+      format: "wing-snap-readable/1.1.1",
       source_file: { type: data.type, mixer: data.creator_name, model: data.creator_model, editor_version: data.creator_version },
       summary: {
         channels: chs.length,
@@ -469,6 +480,8 @@ function channelLine(c) {
   if (c.input_gain_db !== undefined && c.input_gain_db !== null) parts.push("gain " + (c.input_gain_db >= 0 ? "+" : "") + c.input_gain_db + " dB");
   if (c.phantom_48v) parts.push("48V");
   if (c.polarity_inverted) parts.push("Ø inverted");
+  if (c.output_delay_ms !== undefined && c.output_delay_ms !== null) parts.push("delay " + c.output_delay_ms + " ms");
+  if (c.mono) parts.push("MONO");
   if (c.pan) parts.push("pan " + c.pan);
   if (c.muted) parts.push("MUTED");
   if (c.dca_groups) parts.push("DCA: " + c.dca_groups.join(", "));
@@ -560,6 +573,11 @@ function toText(d) {
     }
     const card = sys.recorder_card;
     if (card) lines.push("Recorder card: " + card.card + " — " + card.record_tracks + "-track record, play mode " + card.play_mode);
+    if (sys.sample_rate_hz) lines.push("Sample rate: " + sys.sample_rate_hz + " Hz, clock " + sys.clock_source + ", USB audio " + sys.usb_audio);
+    const usb = sys.recorder_usb;
+    if (usb) lines.push("USB recorder: " + usb.resolution_bit + "-bit, " + usb.channels + " channels");
+    const amix = sys.automix;
+    if (amix) lines.push("Automix: X " + (amix.x ? "on" : "off") + ", Y " + (amix.y ? "on" : "off") + " (config)");
   }
   return lines.join("\n") + "\n";
 }
@@ -603,6 +621,11 @@ function toMarkdown(d) {
     }
     const card = sys.recorder_card;
     if (card) md.push("- Recorder card: **" + card.card + "** — " + card.record_tracks + "-track record, play mode " + card.play_mode);
+    if (sys.sample_rate_hz) md.push("- Sample rate: **" + sys.sample_rate_hz + " Hz**, clock " + sys.clock_source + ", USB audio " + sys.usb_audio);
+    const usb = sys.recorder_usb;
+    if (usb) md.push("- USB recorder: " + usb.resolution_bit + "-bit, " + usb.channels + " channels");
+    const amix = sys.automix;
+    if (amix) md.push("- Automix: X " + (amix.x ? "on" : "off") + ", Y " + (amix.y ? "on" : "off") + " (config)");
   }
   md.push("");
   return md.join("\n");

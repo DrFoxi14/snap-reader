@@ -59,6 +59,14 @@ Fără dependințe, doar Python 3 din standard library.
   Ce NU e în niciun `.snap` și nu poate scoate nimeni de acolo:
   modelele boxelor/subwooferelor, microfoanelor, poziționarea
   lor și înregistrări audio — astea vin din sală, nu din mixer.
+- v1.1.1 (audit complet al fișierului, cheie cu cheie):
+  delay-ul de ieșire pe bus/main/matrice (aliniere difuzoare)
+  și flagul mono; în SYSTEM: sample rate 48 kHz, ceas intern,
+  USB 48/48, recorder USB 24-bit/4 canale, automix X/Y.
+  Verificat că restul lipsește pe motiv, nu din greșeală:
+  sidechain-uri (toate OFF/SELF), peq (nefolosit în scenă),
+  mute groups (toate default), setări de editor/monitoring
+  (ce_data, RTA, solo, layer-e) — nu schimbă sunetul.
 
 ## Exemplu — `Multumirii.snap` (BISERICA-TABOR)
 

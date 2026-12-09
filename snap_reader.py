@@ -32,7 +32,7 @@ import json
 import sys
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 INF_DB = -144.0
 # Sends quieter than this are on in the file but inaudible in practice;
 # they are omitted (unless --full) so the output stays readable.
@@ -283,6 +283,12 @@ class SnapReader:
             out["input_delay_ms"] = r2(chset["dly"])
         if chset.get("trim"):
             out["trim_db"] = r2(chset["trim"])
+        # bus / main / matrix output delay (speaker alignment) + mono mode
+        dly = ch.get("dly") or {}
+        if dly.get("on") and dly.get("dly"):
+            out["output_delay_ms"] = r2(dly["dly"])
+        if ch.get("busmono"):
+            out["mono"] = True
         if source:
             out["source"] = source
         if label:
@@ -453,6 +459,26 @@ class SnapReader:
             if modes:
                 card["play_mode"] = modes[0]
             out["recorder_card"] = card
+        # mixer-wide facts: sample rate / clock, USB audio, USB recorder,
+        # automix groups (config-level; per-channel automix assignment is
+        # not stored in the scene)
+        glob = self.raw.get("ae_globals") or {}
+        if glob.get("clkrate"):
+            out["sample_rate_hz"] = glob["clkrate"]
+        if glob.get("clksrc"):
+            out["clock_source"] = glob["clksrc"]
+        if glob.get("usbacfg"):
+            out["usb_audio"] = glob["usbacfg"]
+        rec = self.ae.get("rec") or {}
+        if rec.get("resolution") or rec.get("channels"):
+            out["recorder_usb"] = {
+                "resolution_bit": rec.get("resolution"),
+                "channels": rec.get("channels"),
+            }
+        amix = (self.ae.get("cfg", {}) or {}).get("amix") or {}
+        if amix:
+            out["automix"] = {"x": bool(amix.get("x")),
+                              "y": bool(amix.get("y"))}
         return out
 
     def parse_dca(self):
@@ -492,7 +518,7 @@ class SnapReader:
         muted_ch = [c["id"] for c in chs if c.get("muted")]
         outputs = self.parse_outputs()
         return {
-            "format": "wing-snap-readable/1.1",
+            "format": "wing-snap-readable/1.1.1",
             "source_file": {
                 "type": self.raw.get("type"),
                 "mixer": self.raw.get("creator_name"),
@@ -556,6 +582,10 @@ def channel_line(c):
         parts.append("48V")
     if c.get("polarity_inverted"):
         parts.append("Ø inverted")
+    if c.get("output_delay_ms") is not None:
+        parts.append(f"delay {c['output_delay_ms']} ms")
+    if c.get("mono"):
+        parts.append("MONO")
     if c.get("pan"):
         parts.append(f"pan {c['pan']}")
     if c.get("muted"):
@@ -727,6 +757,18 @@ def to_text(data):
             lines.append(f"Recorder card: {card.get('card')} — "
                          f"{card.get('record_tracks')}-track record, "
                          f"play mode {card.get('play_mode')}")
+        if sysinfo.get("sample_rate_hz"):
+            lines.append(f"Sample rate: {sysinfo['sample_rate_hz']} Hz, "
+                         f"clock {sysinfo.get('clock_source')}, "
+                         f"USB audio {sysinfo.get('usb_audio')}")
+        usb = sysinfo.get("recorder_usb")
+        if usb:
+            lines.append(f"USB recorder: {usb.get('resolution_bit')}-bit, "
+                         f"{usb.get('channels')} channels")
+        amix = sysinfo.get("automix")
+        if amix:
+            lines.append(f"Automix: X {'on' if amix.get('x') else 'off'}, "
+                         f"Y {'on' if amix.get('y') else 'off'} (config)")
     return "\n".join(lines) + "\n"
 
 
@@ -814,6 +856,18 @@ def to_markdown(data):
             md.append(f"- Recorder card: **{card.get('card')}** — "
                       f"{card.get('record_tracks')}-track record, "
                       f"play mode {card.get('play_mode')}")
+        if sysinfo.get("sample_rate_hz"):
+            md.append(f"- Sample rate: **{sysinfo['sample_rate_hz']} Hz**, "
+                      f"clock {sysinfo.get('clock_source')}, "
+                      f"USB audio {sysinfo.get('usb_audio')}")
+        usb = sysinfo.get("recorder_usb")
+        if usb:
+            md.append(f"- USB recorder: {usb.get('resolution_bit')}-bit, "
+                      f"{usb.get('channels')} channels")
+        amix = sysinfo.get("automix")
+        if amix:
+            md.append(f"- Automix: X {'on' if amix.get('x') else 'off'}, "
+                      f"Y {'on' if amix.get('y') else 'off'} (config)")
     md.append("")
     return "\n".join(md)
 
