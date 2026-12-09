@@ -167,6 +167,17 @@ function cleanParams(d, keep) {
   return out;
 }
 function fmtDb(v) { return v === "-inf" ? "-inf" : v + " dB"; }
+function fmtFreq(hz) {
+  if (typeof hz !== "number") return String(hz);
+  if (hz >= 1000) return (hz / 1000).toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + "k Hz";
+  const v = Math.round(hz * 10) / 10;
+  return (v === Math.floor(v) ? String(v) : String(v)) + " Hz";
+}
+function eqBandText(b) {
+  let s = fmtFreq(b.freq_hz) + " " + (b.gain_db >= 0 ? "+" : "") + b.gain_db + " dB";
+  if (typeof b.q === "number" && b.q) s += " Q " + b.q;
+  return s;
+}
 
 function makeReader(data, opts) {
   const full = !!(opts && opts.full);
@@ -183,9 +194,9 @@ function makeReader(data, opts) {
     const e = (ioIn[grp] || {})[String(num)] || {};
     return ((e.tags || e.name) || "").trim();
   };
+  const inputEntry = (grp, num) => (ioIn[grp] || {})[String(num)] || {};
   const inputGain = (grp, num) => {
-    const e = (ioIn[grp] || {})[String(num)] || {};
-    const g = e.g;
+    const g = inputEntry(grp, num).g;
     return (typeof g === "number" && g !== 0) ? r2(g) : null;
   };
   const dcaNames = (tags) => {
@@ -197,9 +208,9 @@ function makeReader(data, opts) {
     }
     return out;
   };
-  const busName = (n) => names.bus[String(n)] || ("BUS" + n);
-  const mainName = (n) => names.main[String(n)] || ("MAIN" + n);
-  const mtxName = (n) => names.mtx[String(n)] || ("MTX" + n);
+  const busName = (n) => names.bus[String(n)] || "";
+  const mainName = (n) => names.main[String(n)] || "";
+  const mtxName = (n) => names.mtx[String(n)] || "";
 
   function parseEq(eq) {
     if (!eq || !eq.on) return null;
@@ -278,9 +289,16 @@ function makeReader(data, opts) {
       source = grp + inNum;
       const resolved = inputLabel(grp, inNum);
       if (resolved) label = resolved;
-      const gain = inputGain(grp, inNum);
-      if (gain !== null) out.input_gain_db = gain;
+      const entry = inputEntry(grp, inNum);
+      if (typeof entry.g === "number" && entry.g !== 0) out.input_gain_db = r2(entry.g);
+      if (entry.vph) out.phantom_48v = true;
+      if (entry.pol) out.polarity_inverted = true;
+      if (entry.mode) out.input_mode = entry.mode;
     }
+    const chset = ((ch.in || {}).set) || {};
+    if (chset.inv) out.polarity_inverted = true;
+    if (chset.dlyon && chset.dly) out.input_delay_ms = r2(chset.dly);
+    if (chset.trim) out.trim_db = r2(chset.trim);
     if (source) out.source = source;
     if (label) out.name = label;
     if (ch.fdr !== undefined && ch.fdr !== null) out.fader_db = r2(ch.fdr);
@@ -334,8 +352,63 @@ function makeReader(data, opts) {
         if (typeof gain === "number" && gain !== 0) item.gain_db = r2(gain);
         if (e.mute) item.muted = true;
         if (e.vph) item.phantom_48v = true;
+        if (e.pol) item.polarity_inverted = true;
         out.push(item);
       }
+    }
+    return out;
+  }
+  const resolveSource = (grp, num) => {
+    if (grp === "BUS") return ("BUS" + num + " " + busName(num)).trim();
+    if (grp === "MAIN") return ("MAIN" + num + " " + mainName(num)).trim();
+    if (grp === "MTX") return ("MTX" + num + " " + mtxName(num)).trim();
+    if (grp === "MON") return "MON" + num;
+    if (grp in ioIn) return (grp + num + " " + inputLabel(grp, num)).trim();
+    return grp + num;
+  };
+  function parseOutputs() {
+    const out = [];
+    const ioOut = (ae.io || {}).out || {};
+    for (const grp of Object.keys(ioOut).sort()) {
+      const entries = ioOut[grp];
+      if (!entries || typeof entries !== "object") continue;
+      for (const num of Object.keys(entries).sort((a, b) => parseInt(a, 10) - parseInt(b, 10))) {
+        const e = entries[num];
+        if (!e || typeof e !== "object") continue;
+        if (!e.grp || e.grp === "OFF") continue;
+        out.push({ output: grp + num, source: resolveSource(e.grp, e.in) });
+      }
+    }
+    return out;
+  }
+  function parseSystem() {
+    const out = {};
+    const mons = [];
+    const monObj = ((ae.cfg || {}).mon) || {};
+    for (const num of Object.keys(monObj).sort((a, b) => parseInt(a, 10) - parseInt(b, 10))) {
+      const m = monObj[num];
+      if (!m || typeof m !== "object") continue;
+      const dly = m.dly || {};
+      const src = String(m.src || "");
+      const item = { id: "MON" + num };
+      if (src) {
+        const parts = src.split(".");
+        item.source = (parts.length === 2 && parts[0] === "MAIN") ? ("MAIN" + parts[1] + " " + mainName(parts[1])).trim() : src;
+      }
+      if (dly.on) item.delay_m = r2(dly.m || 0);
+      if (m.dim) item.dim_db = r2(m.dim);
+      if (item.source || item.delay_m !== undefined) mons.push(item);
+    }
+    if (mons.length) out.monitors = mons;
+    const wl = ((ae.cards || {}).wlive) || {};
+    if (wl && typeof wl === "object" && Object.keys(wl).length) {
+      const card = { card: "WING-LIVE" };
+      const cfgs = Object.values(wl).filter(v => v && typeof v === "object" && v.cfg && typeof v.cfg === "object").map(v => v.cfg);
+      const tracks = cfgs.map(c => c.rectracks).filter(Boolean);
+      if (tracks.length) card.record_tracks = tracks[0];
+      const modes = cfgs.map(c => c.playmode).filter(Boolean);
+      if (modes.length) card.play_mode = modes[0];
+      out.recorder_card = card;
     }
     return out;
   }
@@ -363,23 +436,26 @@ function makeReader(data, opts) {
     const mains = sortedEntries("main").map(([n, v]) => parseChannel("main", n, v));
     const mtxs = sortedEntries("mtx").map(([n, v]) => parseChannel("mtx", n, v));
     const fx = parseFx();
+    const outputs = parseOutputs();
     return {
-      format: "wing-snap-readable/1.0",
+      format: "wing-snap-readable/1.1",
       source_file: { type: data.type, mixer: data.creator_name, model: data.creator_model, editor_version: data.creator_version },
       summary: {
         channels: chs.length,
         channels_muted: chs.filter(c => c.muted).map(c => c.id),
         aux_inputs: auxs.length, buses: buses.length, mains: mains.length,
-        matrices: mtxs.length, fx_active: fx.length
+        matrices: mtxs.length, fx_active: fx.length, outputs_patched: outputs.length
       },
       notes: [
         "fader_db / level_db in dB; '-inf' means -144 dB in the file",
         "only non-default values are kept: EQ bands at 0 dB, sends that are off, and FX slots with model NONE are omitted",
         "sends quieter than " + minSend + " dB are omitted (use the checkbox / --full to keep them)",
-        "channel names are resolved from the physical input label (io.in); DCA tags #D1..#D16 are resolved to DCA names"
+        "channel names are resolved from the physical input label (io.in); DCA tags #D1..#D16 are resolved to DCA names",
+        "polarity is reported per input (io.in pol + channel inv); no inverted polarity in this scene means phase is not the problem here, it is not missing data",
+        "output patching (io.out) and monitor delays are included; speaker/mic models, positions and recordings are NOT in a .snap file — they must come from the room, not the mixer"
       ],
       inputs: parseInputs(), channels: chs, aux: auxs, buses, mains, matrices: mtxs,
-      dca_groups: parseDca(), fx
+      dca_groups: parseDca(), fx, outputs, system: parseSystem()
     };
   }
   return { toReadable };
@@ -390,6 +466,9 @@ function channelLine(c) {
   if (c.name) parts.push(c.name);
   if (c.source) parts.push("(" + c.source + ")");
   parts.push("fader " + fmtDb(c.fader_db === undefined ? "-inf" : c.fader_db));
+  if (c.input_gain_db !== undefined && c.input_gain_db !== null) parts.push("gain " + (c.input_gain_db >= 0 ? "+" : "") + c.input_gain_db + " dB");
+  if (c.phantom_48v) parts.push("48V");
+  if (c.polarity_inverted) parts.push("Ø inverted");
   if (c.pan) parts.push("pan " + c.pan);
   if (c.muted) parts.push("MUTED");
   if (c.dca_groups) parts.push("DCA: " + c.dca_groups.join(", "));
@@ -406,10 +485,12 @@ function channelDetails(c, indent) {
   }
   const eq = c.eq;
   if (eq && eq.bands) {
-    const bands = eq.bands.filter(b => b.band !== "tilt")
-      .map(b => b.freq_hz + " Hz " + (b.gain_db >= 0 ? "+" : "") + b.gain_db + " dB").join(", ");
+    const bands = eq.bands.filter(b => b.band !== "tilt").map(eqBandText).join(", ");
     if (bands) lines.push(indent + "EQ (" + (eq.model || "STD") + "): " + bands);
   }
+  if (c.insert) lines.push(indent + "Insert (pre): " + c.insert);
+  if (c.post_insert) lines.push(indent + "Insert (post): " + c.post_insert);
+  if (c.input_delay_ms !== undefined && c.input_delay_ms !== null) lines.push(indent + "Input delay: " + c.input_delay_ms + " ms");
   if (c.dynamics) {
     const p = Object.entries(c.dynamics).filter(([k]) => k !== "model").map(([k, v]) => k + "=" + v).join(", ");
     lines.push(indent + "Comp (" + (c.dynamics.model || "") + ")" + (p ? ": " + p : ""));
@@ -424,11 +505,39 @@ function channelDetails(c, indent) {
   }
   return lines;
 }
+function collapseOutputs(outputs) {
+  const splitId = (s) => { const m = String(s).match(/^([A-Za-z]+)(\d+)$/); return m ? [m[1], parseInt(m[2], 10)] : [s, 0]; };
+  const runs = [];
+  for (const o of outputs) {
+    const [og, on] = splitId(o.output);
+    const [sg, sn] = splitId(o.source.split(" ")[0]);
+    const key = og + "|" + sg;
+    const last = runs[runs.length - 1];
+    if (last && last.key === key && last.oEnd + 1 === on && last.sEnd + 1 === sn) { last.oEnd = on; last.sEnd = sn; }
+    else runs.push({ key, oStart: on, oEnd: on, sStart: sn, sEnd: sn, label: o.source });
+  }
+  return runs.map(r => {
+    const [og, sg] = r.key.split("|");
+    return r.oStart === r.oEnd ? og + r.oStart + " <- " + r.label : og + r.oStart + "-" + r.oEnd + " <- " + sg + r.sStart + "-" + r.sEnd;
+  });
+}
+function inputLine(i) {
+  const bits = [i.source];
+  if (i.label) bits.push(i.label);
+  if (i.gain_db !== undefined && i.gain_db !== null) bits.push("gain " + (i.gain_db >= 0 ? "+" : "") + i.gain_db + " dB");
+  if (i.mode) bits.push("mode " + i.mode);
+  if (i.phantom_48v) bits.push("48V");
+  if (i.polarity_inverted) bits.push("Ø inverted");
+  if (i.muted) bits.push("MUTED");
+  return bits.join(" ");
+}
 function toText(d) {
   const src = d.source_file, s = d.summary;
   const lines = ["WING snapshot — " + src.mixer + " (" + src.model + ", " + src.editor_version + ", " + src.type + ")", ""];
-  lines.push("Channels: " + s.channels + " (" + s.channels_muted.length + " muted: " + (s.channels_muted.join(", ") || "none") + "), buses " + s.buses + ", mains " + s.mains + ", matrices " + s.matrices + ", FX active " + s.fx_active, "");
-  lines.push("CHANNELS");
+  lines.push("Channels: " + s.channels + " (" + s.channels_muted.length + " muted: " + (s.channels_muted.join(", ") || "none") + "), buses " + s.buses + ", mains " + s.mains + ", matrices " + s.matrices + ", FX active " + s.fx_active + ", outputs patched " + (s.outputs_patched || 0), "");
+  lines.push("INPUTS");
+  for (const i of (d.inputs || [])) lines.push(inputLine(i));
+  lines.push("", "CHANNELS");
   for (const c of d.channels) { lines.push(channelLine(c)); lines.push(...channelDetails(c)); }
   for (const [sec, title] of [["aux", "AUX INPUTS"], ["buses", "BUSES"], ["mains", "MAINS"], ["matrices", "MATRICES"]]) {
     lines.push("", title);
@@ -438,6 +547,20 @@ function toText(d) {
   for (const g of d.dca_groups) lines.push(g.id + " " + (g.name || "") + " fader " + fmtDb(g.fader_db === undefined ? "-inf" : g.fader_db) + (g.muted ? " MUTED" : "") + (g.members ? " — " + g.members.join(", ") : ""));
   lines.push("", "FX");
   for (const f of d.fx) lines.push(f.id + " " + f.model + (f.parameters ? " — " + Object.entries(f.parameters).map(([k, v]) => k + "=" + v).join(", ") : ""));
+  if (d.outputs && d.outputs.length) { lines.push("", "OUTPUT PATCHING"); lines.push(...collapseOutputs(d.outputs)); }
+  const sys = d.system || {};
+  if (sys.monitors || sys.recorder_card) {
+    lines.push("", "SYSTEM");
+    for (const m of (sys.monitors || [])) {
+      const bits = [m.id];
+      if (m.source) bits.push("listens to " + m.source);
+      if (m.delay_m !== undefined && m.delay_m !== null) bits.push("delay " + m.delay_m + " m ON");
+      if (m.dim_db) bits.push("dim " + m.dim_db + " dB");
+      lines.push(bits.join(" "));
+    }
+    const card = sys.recorder_card;
+    if (card) lines.push("Recorder card: " + card.card + " — " + card.record_tracks + "-track record, play mode " + card.play_mode);
+  }
   return lines.join("\n") + "\n";
 }
 function toMarkdown(d) {
@@ -447,8 +570,12 @@ function toMarkdown(d) {
     "## Summary", "",
     "- Channels: " + d.summary.channels + " (muted: " + (d.summary.channels_muted.join(", ") || "none") + ")",
     "- Buses: " + d.summary.buses + ", mains: " + d.summary.mains + ", matrices: " + d.summary.matrices,
-    "- FX active: " + d.summary.fx_active, "",
-    "## Channels", "", "| CH | Source | Name | Fader | Pan | Muted | DCA |", "|---|---|---|---|---|---|---|"];
+    "- FX active: " + d.summary.fx_active + ", outputs patched: " + (d.summary.outputs_patched || 0), "",
+    "## Inputs", "",
+    "| Source | Label | Gain | Mode | 48V | Polarity | Muted |",
+    "|---|---|---|---|---|---|---|"];
+  for (const i of (d.inputs || [])) md.push("| " + i.source + " | " + (i.label || "") + " | " + (i.gain_db === undefined ? "" : i.gain_db) + " | " + (i.mode || "") + " | " + (i.phantom_48v ? "yes" : "") + " | " + (i.polarity_inverted ? "inverted" : "") + " | " + (i.muted ? "yes" : "") + " |");
+  md.push("", "## Channels", "", "| CH | Source | Name | Fader | Pan | Muted | DCA |", "|---|---|---|---|---|---|---|");
   for (const c of d.channels) md.push("| " + c.id + " | " + (c.source || "") + " | " + (c.name || "") + " | " + (c.fader_db === undefined ? "" : c.fader_db) + " | " + (c.pan || "") + " | " + (c.muted ? "yes" : "") + " | " + (c.dca_groups || []).join(", ") + " |");
   md.push("", "### Channel details (only active processing / sends)", "");
   for (const c of d.channels) {
@@ -463,6 +590,20 @@ function toMarkdown(d) {
   for (const g of d.dca_groups) md.push("- **" + g.id + " " + (g.name || "") + "** — fader " + (g.fader_db === undefined ? "" : g.fader_db) + (g.muted ? " MUTED" : "") + " — " + (g.members || []).join(", "));
   md.push("", "## FX", "");
   for (const f of d.fx) md.push("- **" + f.id + " " + f.model + "**" + (f.parameters ? " — " + Object.entries(f.parameters).map(([k, v]) => k + "=" + v).join(", ") : ""));
+  if (d.outputs && d.outputs.length) { md.push("", "## Output patching", ""); collapseOutputs(d.outputs).forEach(l => md.push("- " + l)); }
+  const sys = d.system || {};
+  if (sys.monitors || sys.recorder_card) {
+    md.push("", "## System", "");
+    for (const m of (sys.monitors || [])) {
+      const bits = ["**" + m.id + "**"];
+      if (m.source) bits.push("listens to " + m.source);
+      if (m.delay_m !== undefined && m.delay_m !== null) bits.push("delay " + m.delay_m + " m ON");
+      if (m.dim_db) bits.push("dim " + m.dim_db + " dB");
+      md.push("- " + bits.join(" — "));
+    }
+    const card = sys.recorder_card;
+    if (card) md.push("- Recorder card: **" + card.card + "** — " + card.record_tracks + "-track record, play mode " + card.play_mode);
+  }
   md.push("");
   return md.join("\n");
 }
@@ -493,6 +634,7 @@ if (typeof document !== "undefined") {
       [s.mains, "mainuri"],
       [s.matrices, "matrici"],
       [s.fx_active, "FX active"],
+      [s.outputs_patched || 0, "ieșiri patch"],
     ];
     $("statGrid").innerHTML = cards.map(([n, label, warn]) =>
       '<div class="card' + (warn && n ? " warn" : "") + '"><b>' + n + '</b><span>' + label + '</span></div>').join("");

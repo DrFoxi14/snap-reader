@@ -50,6 +50,15 @@ Fără dependințe, doar Python 3 din standard library.
 - modelele de dinamică diferă (COMP are thr/ratio, LA are
   ingain/peak, L100 are ingain/gr, gate DS902 are f/range),
   așa că sunt păstrați toți parametrii modelului, nu o listă fixă
+- v1.1.0: secțiune INPUTS cu preamp gain, phantom 48V și
+  polaritate pe fiecare intrare; Q-ul la toate benzile EQ
+  (și în `.txt`, nu doar în JSON); inserturi pre/post și
+  delay-ul de intrare pe canale; secțiune OUTPUT PATCHING
+  (ce ieșire fizică primește ce bus/main/matrice) și SYSTEM
+  (delay-urile de monitor și cardul WING-LIVE, 32-track record).
+  Ce NU e în niciun `.snap` și nu poate scoate nimeni de acolo:
+  modelele boxelor/subwooferelor, microfoanelor, poziționarea
+  lor și înregistrări audio — astea vin din sală, nu din mixer.
 
 ## Exemplu — `Multumirii.snap` (BISERICA-TABOR)
 

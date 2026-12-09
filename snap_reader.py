@@ -32,7 +32,7 @@ import json
 import sys
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 INF_DB = -144.0
 # Sends quieter than this are on in the file but inaudible in practice;
 # they are omitted (unless --full) so the output stays readable.
@@ -55,6 +55,25 @@ def r2(x):
 
 def is_inf(x):
     return isinstance(x, (int, float)) and x <= -143.99
+
+
+def fmt_freq(hz):
+    """1200.5 -> '1.2k Hz', 250 -> '250 Hz'."""
+    if not isinstance(hz, (int, float)):
+        return str(hz)
+    if hz >= 1000:
+        s = f"{hz / 1000:.2f}".rstrip("0").rstrip(".")
+        return f"{s}k Hz"
+    v = round(hz, 1)
+    return f"{int(v) if v == int(v) else v} Hz"
+
+
+def eq_band_text(b):
+    s = f"{fmt_freq(b['freq_hz'])} {b['gain_db']:+} dB"
+    q = b.get("q")
+    if isinstance(q, (int, float)) and q:
+        s += f" Q {q}"
+    return s
 
 
 def clean_params(d, keep=()):
@@ -98,12 +117,15 @@ class SnapReader:
             return ""
         return (entry.get("tags") or entry.get("name") or "").strip()
 
-    def input_gain(self, grp, num):
+    def input_entry(self, grp, num):
+        """Raw io.in entry for a physical input (gain, phantom, polarity)."""
         try:
-            entry = self.io_in.get(grp, {}).get(str(num), {})
+            return self.io_in.get(grp, {}).get(str(num), {}) or {}
         except Exception:
-            return None
-        g = entry.get("g")
+            return {}
+
+    def input_gain(self, grp, num):
+        g = self.input_entry(grp, num).get("g")
         return r2(g) if isinstance(g, (int, float)) and g != 0 else None
 
     def dca_names(self, tags):
@@ -120,13 +142,15 @@ class SnapReader:
         return out
 
     def bus_name(self, n):
-        return self.names["bus"].get(str(n), "") or f"BUS{n}"
+        # "" when unnamed: callers already print BUSn, so a fallback here
+        # would duplicate it ("BUS9 BUS9").
+        return self.names["bus"].get(str(n), "")
 
     def main_name(self, n):
-        return self.names["main"].get(str(n), "") or f"MAIN{n}"
+        return self.names["main"].get(str(n), "")
 
     def mtx_name(self, n):
-        return self.names["mtx"].get(str(n), "") or f"MTX{n}"
+        return self.names["mtx"].get(str(n), "")
 
     # ---- processing blocks ----------------------------------------------
     def parse_eq(self, eq):
@@ -241,9 +265,24 @@ class SnapReader:
             resolved = self.input_label(grp, in_num)
             if resolved:
                 label = resolved
-            gain = self.input_gain(grp, in_num)
-            if gain is not None:
-                out["input_gain_db"] = gain
+            entry = self.input_entry(grp, in_num)
+            gain = entry.get("g")
+            if isinstance(gain, (int, float)) and gain != 0:
+                out["input_gain_db"] = r2(gain)
+            if entry.get("vph"):
+                out["phantom_48v"] = True
+            if entry.get("pol"):
+                out["polarity_inverted"] = True
+            if entry.get("mode"):
+                out["input_mode"] = entry["mode"]
+        # channel-side input settings: invert, trim, delay (alignment)
+        chset = (ch.get("in") or {}).get("set") or {}
+        if chset.get("inv"):
+            out["polarity_inverted"] = True
+        if chset.get("dlyon") and chset.get("dly"):
+            out["input_delay_ms"] = r2(chset["dly"])
+        if chset.get("trim"):
+            out["trim_db"] = r2(chset["trim"])
         if source:
             out["source"] = source
         if label:
@@ -334,7 +373,86 @@ class SnapReader:
                     item["muted"] = True
                 if e.get("vph"):
                     item["phantom_48v"] = True
+                if e.get("pol"):
+                    item["polarity_inverted"] = True
                 out.append(item)
+        return out
+
+    def resolve_source(self, grp, num):
+        """'BUS1' -> 'BUS1 <name>'; input groups resolve to their label."""
+        if grp == "BUS":
+            return f"BUS{num} {self.bus_name(num)}".strip()
+        if grp == "MAIN":
+            return f"MAIN{num} {self.main_name(num)}".strip()
+        if grp == "MTX":
+            return f"MTX{num} {self.mtx_name(num)}".strip()
+        if grp == "MON":
+            return f"MON{num}"
+        if grp in self.io_in:
+            label = self.input_label(grp, num)
+            return f"{grp}{num} {label}".strip()
+        return f"{grp}{num}"
+
+    def parse_outputs(self):
+        """Physical output patching (io.out): which output gets which source.
+        OFF entries are omitted; the raw list keeps every patched output."""
+        out = []
+        io_out = self.ae.get("io", {}).get("out", {})
+        for grp, entries in sorted(io_out.items()):
+            if not isinstance(entries, dict):
+                continue
+            for num, e in sorted(entries.items(),
+                                 key=lambda kv: int(kv[0])
+                                 if str(kv[0]).isdigit() else 0):
+                if not isinstance(e, dict):
+                    continue
+                sgrp, snum = e.get("grp"), e.get("in")
+                if not sgrp or sgrp == "OFF":
+                    continue
+                out.append({"output": f"{grp}{num}",
+                            "source": self.resolve_source(sgrp, snum)})
+        return out
+
+    def parse_system(self):
+        """System-level facts the scene does know: monitor delays (speaker
+        alignment) and the WING-LIVE recorder card (multitrack capability)."""
+        out = {}
+        mons = []
+        for num, m in sorted((self.ae.get("cfg", {}).get("mon", {}) or {}).items(),
+                             key=lambda kv: int(kv[0])
+                             if str(kv[0]).isdigit() else 0):
+            if not isinstance(m, dict):
+                continue
+            dly = m.get("dly") or {}
+            src = str(m.get("src", ""))
+            item = {"id": f"MON{num}"}
+            if src:
+                parts = src.split(".")
+                if len(parts) == 2 and parts[0] == "MAIN":
+                    item["source"] = (f"MAIN{parts[1]} "
+                                      f"{self.main_name(parts[1])}").strip()
+                else:
+                    item["source"] = src
+            if dly.get("on"):
+                item["delay_m"] = r2(dly.get("m", 0))
+            if m.get("dim"):
+                item["dim_db"] = r2(m["dim"])
+            if item.get("source") or item.get("delay_m") is not None:
+                mons.append(item)
+        if mons:
+            out["monitors"] = mons
+        wl = (self.ae.get("cards", {}) or {}).get("wlive") or {}
+        if isinstance(wl, dict) and wl:
+            card = {"card": "WING-LIVE"}
+            cfgs = [v.get("cfg", {}) for v in wl.values()
+                    if isinstance(v, dict) and isinstance(v.get("cfg"), dict)]
+            tracks = [c.get("rectracks") for c in cfgs if c.get("rectracks")]
+            if tracks:
+                card["record_tracks"] = tracks[0]
+            modes = [c.get("playmode") for c in cfgs if c.get("playmode")]
+            if modes:
+                card["play_mode"] = modes[0]
+            out["recorder_card"] = card
         return out
 
     def parse_dca(self):
@@ -372,8 +490,9 @@ class SnapReader:
         mtxs = [self.parse_channel("mtx", n, v)
                 for n, v in sorted(ae.get("mtx", {}).items(), key=lambda kv: int(kv[0]))]
         muted_ch = [c["id"] for c in chs if c.get("muted")]
+        outputs = self.parse_outputs()
         return {
-            "format": "wing-snap-readable/1.0",
+            "format": "wing-snap-readable/1.1",
             "source_file": {
                 "type": self.raw.get("type"),
                 "mixer": self.raw.get("creator_name"),
@@ -388,6 +507,7 @@ class SnapReader:
                 "mains": len(mains),
                 "matrices": len(mtxs),
                 "fx_active": len(self.parse_fx()),
+                "outputs_patched": len(outputs),
             },
             "notes": [
                 "fader_db / level_db in dB; '-inf' means -144 dB in the file",
@@ -398,6 +518,12 @@ class SnapReader:
                 "channel names are resolved from the physical input label "
                 "(io.in), e.g. CH1 source A1 -> 'Cor'; "
                 "DCA tags #D1..#D16 are resolved to DCA names",
+                "polarity is reported per input (io.in pol + channel inv); "
+                "no inverted polarity in this scene means phase is not "
+                "the problem here, it is not missing data",
+                "output patching (io.out) and monitor delays are included; "
+                "speaker/mic models, positions and recordings are NOT in "
+                "a .snap file — they must come from the room, not the mixer",
             ],
             "inputs": self.parse_inputs(),
             "channels": chs,
@@ -407,6 +533,8 @@ class SnapReader:
             "matrices": mtxs,
             "dca_groups": self.parse_dca(),
             "fx": self.parse_fx(),
+            "outputs": outputs,
+            "system": self.parse_system(),
         }
 
 
@@ -422,6 +550,12 @@ def channel_line(c):
     if c.get("source"):
         parts.append(f"({c['source']})")
     parts.append(f"fader {fmt_db(c.get('fader_db', '-inf'))}")
+    if c.get("input_gain_db") is not None:
+        parts.append(f"gain {c['input_gain_db']:+} dB")
+    if c.get("phantom_48v"):
+        parts.append("48V")
+    if c.get("polarity_inverted"):
+        parts.append("Ø inverted")
     if c.get("pan"):
         parts.append(f"pan {c['pan']}")
     if c.get("muted"):
@@ -445,10 +579,16 @@ def channel_details(c, indent="  "):
     eq = c.get("eq")
     if eq and eq.get("bands"):
         bands = ", ".join(
-            f"{b['freq_hz']} Hz {b['gain_db']:+} dB"
+            eq_band_text(b)
             for b in eq["bands"] if b["band"] != "tilt")
         if bands:
             lines.append(f"{indent}EQ ({eq.get('model', 'STD')}): {bands}")
+    if c.get("insert"):
+        lines.append(f"{indent}Insert (pre): {c['insert']}")
+    if c.get("post_insert"):
+        lines.append(f"{indent}Insert (post): {c['post_insert']}")
+    if c.get("input_delay_ms") is not None:
+        lines.append(f"{indent}Input delay: {c['input_delay_ms']} ms")
     dyn = c.get("dynamics")
     if dyn:
         params = ", ".join(f"{k}={v}" for k, v in dyn.items()
@@ -473,6 +613,56 @@ def channel_details(c, indent="  "):
     return lines
 
 
+def collapse_outputs(outputs):
+    """Collapse consecutive 1:1 output runs: CRD 1-32 <- A 1-32."""
+    import re
+
+    def split_id(s):
+        m = re.match(r"([A-Za-z]+)(\d+)$", s)
+        return (m.group(1), int(m.group(2))) if m else (s, 0)
+
+    runs = []
+    for o in outputs:
+        og, on = split_id(o["output"])
+        stok = o["source"].split(" ")[0]
+        sg, sn = split_id(stok)
+        key = (og, sg)
+        if (runs and runs[-1]["key"] == key
+                and runs[-1]["o_end"] + 1 == on
+                and runs[-1]["s_end"] + 1 == sn):
+            runs[-1]["o_end"] = on
+            runs[-1]["s_end"] = sn
+        else:
+            runs.append({"key": key, "o_start": on, "o_end": on,
+                         "s_start": sn, "s_end": sn, "label": o["source"]})
+    lines = []
+    for r in runs:
+        og, sg = r["key"]
+        if r["o_start"] == r["o_end"]:
+            lines.append(f"{og}{r['o_start']} <- {r['label']}")
+        else:
+            lines.append(f"{og}{r['o_start']}-{r['o_end']} "
+                         f"<- {sg}{r['s_start']}-{r['s_end']}")
+    return lines
+
+
+def input_line(i):
+    bits = [i["source"]]
+    if i.get("label"):
+        bits.append(i["label"])
+    if i.get("gain_db") is not None:
+        bits.append(f"gain {i['gain_db']:+} dB")
+    if i.get("mode"):
+        bits.append(f"mode {i['mode']}")
+    if i.get("phantom_48v"):
+        bits.append("48V")
+    if i.get("polarity_inverted"):
+        bits.append("Ø inverted")
+    if i.get("muted"):
+        bits.append("MUTED")
+    return " ".join(bits)
+
+
 def to_text(data):
     src = data["source_file"]
     lines = [f"WING snapshot — {src.get('mixer')} "
@@ -483,7 +673,12 @@ def to_text(data):
                  f"({len(s['channels_muted'])} muted: "
                  f"{', '.join(s['channels_muted']) or 'none'}), "
                  f"buses {s['buses']}, mains {s['mains']}, "
-                 f"matrices {s['matrices']}, FX active {s['fx_active']}")
+                 f"matrices {s['matrices']}, FX active {s['fx_active']}, "
+                 f"outputs patched {s.get('outputs_patched', 0)}")
+    lines.append("")
+    lines.append("INPUTS")
+    for i in data.get("inputs", []):
+        lines.append(input_line(i))
     lines.append("")
     lines.append("CHANNELS")
     for c in data["channels"]:
@@ -510,6 +705,28 @@ def to_text(data):
         params = ", ".join(f"{k}={v}" for k, v in f.get("parameters", {}).items())
         lines.append(f"{f['id']} {f['model']}"
                      f"{' — ' + params if params else ''}")
+    if data.get("outputs"):
+        lines.append("")
+        lines.append("OUTPUT PATCHING")
+        lines.extend(collapse_outputs(data["outputs"]))
+    sysinfo = data.get("system") or {}
+    if sysinfo:
+        lines.append("")
+        lines.append("SYSTEM")
+        for m in sysinfo.get("monitors", []):
+            bits = [m["id"]]
+            if m.get("source"):
+                bits.append(f"listens to {m['source']}")
+            if m.get("delay_m") is not None:
+                bits.append(f"delay {m['delay_m']} m ON")
+            if m.get("dim_db"):
+                bits.append(f"dim {m['dim_db']} dB")
+            lines.append(" ".join(bits))
+        card = sysinfo.get("recorder_card")
+        if card:
+            lines.append(f"Recorder card: {card.get('card')} — "
+                         f"{card.get('record_tracks')}-track record, "
+                         f"play mode {card.get('play_mode')}")
     return "\n".join(lines) + "\n"
 
 
@@ -526,9 +743,21 @@ def to_markdown(data):
           f"(muted: {', '.join(data['summary']['channels_muted']) or 'none'})",
           f"- Buses: {data['summary']['buses']}, mains: "
           f"{data['summary']['mains']}, matrices: {data['summary']['matrices']}",
-          f"- FX active: {data['summary']['fx_active']}",
+          f"- FX active: {data['summary']['fx_active']}, "
+          f"outputs patched: {data['summary'].get('outputs_patched', 0)}",
           "",
-          "## Channels",
+          "## Inputs",
+          "",
+          "| Source | Label | Gain | Mode | 48V | Polarity | Muted |",
+          "|---|---|---|---|---|---|---|"]
+    for i in data.get("inputs", []):
+        md.append(f"| {i['source']} | {i.get('label', '')} | "
+                  f"{i.get('gain_db', '')} | {i.get('mode', '')} | "
+                  f"{'yes' if i.get('phantom_48v') else ''} | "
+                  f"{'inverted' if i.get('polarity_inverted') else ''} | "
+                  f"{'yes' if i.get('muted') else ''} |")
+    md += ["",
+           "## Channels",
           "",
           "| CH | Source | Name | Fader | Pan | Muted | DCA |",
           "|---|---|---|---|---|---|---|"]
@@ -565,6 +794,26 @@ def to_markdown(data):
         params = ", ".join(f"{k}={v}" for k, v in f.get("parameters", {}).items())
         md.append(f"- **{f['id']} {f['model']}**"
                   f"{' — ' + params if params else ''}")
+    if data.get("outputs"):
+        md += ["", "## Output patching", ""]
+        md.extend(f"- {line}" for line in collapse_outputs(data["outputs"]))
+    sysinfo = data.get("system") or {}
+    if sysinfo:
+        md += ["", "## System", ""]
+        for m in sysinfo.get("monitors", []):
+            bits = [f"**{m['id']}**"]
+            if m.get("source"):
+                bits.append(f"listens to {m['source']}")
+            if m.get("delay_m") is not None:
+                bits.append(f"delay {m['delay_m']} m ON")
+            if m.get("dim_db"):
+                bits.append(f"dim {m['dim_db']} dB")
+            md.append("- " + " — ".join(bits))
+        card = sysinfo.get("recorder_card")
+        if card:
+            md.append(f"- Recorder card: **{card.get('card')}** — "
+                      f"{card.get('record_tracks')}-track record, "
+                      f"play mode {card.get('play_mode')}")
     md.append("")
     return "\n".join(md)
 
